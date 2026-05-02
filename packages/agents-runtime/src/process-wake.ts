@@ -180,6 +180,7 @@ export async function processWebhookWake(
     idleTimeout = DEFAULT_IDLE_TIMEOUT,
     heartbeatInterval = DEFAULT_HEARTBEAT_INTERVAL,
   } = config
+  const fetchImpl: typeof globalThis.fetch = config.fetch ?? globalThis.fetch
   const { callback, claimToken, epoch, wakeId } = notification
   const entityUrl = notification.entity?.url ?? notification.streamPath
   const typeName = notification.entity?.type
@@ -217,6 +218,7 @@ export async function processWebhookWake(
   let serverHttpCount = 0
   const serverClient = createRuntimeServerClient({
     baseUrl,
+    fetch: fetchImpl,
     track: <T>(promise: Promise<T>) => {
       const httpT0 = performance.now()
       const tracked = io.track(promise)
@@ -267,7 +269,7 @@ export async function processWebhookWake(
       if (writeToken) {
         headers.set(`authorization`, `Bearer ${writeToken}`)
       }
-      return globalThis.fetch(input, { ...init, headers })
+      return fetchImpl(input, { ...init, headers })
     },
     onError: (error) => {
       failBackgroundWake(error, `WRITE_FAILED`)
@@ -1529,7 +1531,8 @@ export async function processWebhookWake(
             activeClaimToken,
             epoch,
             streamPath,
-            doneOffset === `-1` ? null : doneOffset
+            doneOffset === `-1` ? null : doneOffset,
+            fetchImpl
           )
         } catch (err) {
           cleanupErrors.push(toError(err))
@@ -1573,9 +1576,10 @@ async function sendDone(
   token: string,
   epoch: number,
   streamPath: string,
-  offset: string | null
+  offset: string | null,
+  fetchImpl: typeof globalThis.fetch
 ): Promise<void> {
-  const response = await fetch(callback, {
+  const response = await fetchImpl(callback, {
     method: `POST`,
     headers: {
       'content-type': `application/json`,

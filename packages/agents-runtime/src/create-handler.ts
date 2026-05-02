@@ -77,6 +77,14 @@ export interface RuntimeRouterConfig {
   onWakeError?: (error: Error) => boolean | void
   /** Max number of concurrent entity-type registrations (default: 8). */
   registrationConcurrency?: number
+  /**
+   * Optional fetch override for all outbound HTTP calls made by the runtime
+   * (entity-type registration, subscription registration, server client,
+   * stream writes, and the wake-done callback). Defaults to globalThis.fetch.
+   * Use this to route runtime calls through a Cloudflare Workers binding
+   * (e.g. a Workers VPC Service binding) or to inject auth headers.
+   */
+  fetch?: typeof globalThis.fetch
 }
 
 export interface RuntimeRouter {
@@ -153,6 +161,7 @@ export function createRuntimeRouter(
     createElectricTools,
     registrationConcurrency,
   } = normalized
+  const fetchImpl: typeof globalThis.fetch = config.fetch ?? globalThis.fetch
 
   const wakeConfig: ProcessWakeConfig = {
     baseUrl,
@@ -160,6 +169,7 @@ export function createRuntimeRouter(
     createElectricTools,
     idleTimeout,
     heartbeatInterval,
+    fetch: fetchImpl,
   }
   const getRegisteredType = (name: string) =>
     registry ? registry.get(name) : getEntityType(name)
@@ -401,7 +411,7 @@ export function createRuntimeRouter(
         body.serve_endpoint = serveEndpoint
       }
 
-      const typeRes = await fetch(`${baseUrl}/_electric/entity-types`, {
+      const typeRes = await fetchImpl(`${baseUrl}/_electric/entity-types`, {
         method: `POST`,
         headers: { 'content-type': `application/json` },
         body: JSON.stringify(body),
@@ -421,7 +431,7 @@ export function createRuntimeRouter(
         const subPath = subscriptionPathForType
           ? subscriptionPathForType(name)
           : `/${name}/**`
-        const subRes = await fetch(
+        const subRes = await fetchImpl(
           `${baseUrl}${subPath}?subscription=${name}-handler`,
           {
             method: `PUT`,
