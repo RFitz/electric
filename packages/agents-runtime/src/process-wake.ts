@@ -259,6 +259,7 @@ export async function processWebhookWake(
   const stream = new DurableStream({
     url: streamUrl,
     contentType: `application/json`,
+    fetch: fetchImpl,
   })
 
   // Create producer BEFORE the StreamDB so state actions can write through it.
@@ -641,7 +642,7 @@ export async function processWebhookWake(
     // preload() opens ONE SSE connection, reads until up-to-date, and stays connected.
     // The onEvent callback collects raw events into catchUpEvents during preload.
     const claimT0 = performance.now()
-    const claimPromise = fetch(callback, {
+    const claimPromise = fetchImpl(callback, {
       method: `POST`,
       headers: {
         'content-type': `application/json`,
@@ -680,7 +681,7 @@ export async function processWebhookWake(
 
     // 3b. Start heartbeat once this worker owns the wake
     heartbeat = setInterval(() => {
-      fetch(callback, {
+      fetchImpl(callback, {
         method: `POST`,
         headers: {
           'content-type': `application/json`,
