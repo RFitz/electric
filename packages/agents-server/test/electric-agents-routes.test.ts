@@ -340,4 +340,84 @@ describe(`ElectricAgentsRoutes fork endpoint`, () => {
       'content-type': `application/json`,
     })
   })
+
+  it(`forwards bootstrap.state to forkSubtree`, async () => {
+    const forkedRoot = {
+      url: `/chat/root-copy`,
+      type: `chat`,
+      status: `idle`,
+      streams: { main: `/chat/root-copy/main`, error: `/chat/root-copy/error` },
+      subscription_id: `chat-handler`,
+      write_token: `secret`,
+      tags: {},
+      spawn_args: {},
+      created_at: 1,
+      updated_at: 1,
+    }
+    const manager = {
+      registry: { getEntity: vi.fn().mockResolvedValue({ url: `/chat/root` }) },
+      forkSubtree: vi
+        .fn()
+        .mockResolvedValue({ root: forkedRoot, entities: [forkedRoot] }),
+    } as any
+
+    const routes = new ElectricAgentsRoutes(manager)
+    const req = createRequest({
+      bootstrap: {
+        state: { sandbox: [{ key: `self`, row: { slot: `self` } }] },
+      },
+    })
+    const res = createResponse()
+
+    await routes.handleRequest(`POST`, `/chat/root/fork`, req, res)
+
+    expect(manager.forkSubtree).toHaveBeenCalledWith(
+      `/chat/root`,
+      expect.objectContaining({
+        bootstrap: {
+          state: { sandbox: [{ key: `self`, row: { slot: `self` } }] },
+        },
+      })
+    )
+  })
+
+  it(`rejects bootstrap.state entries without a string key`, async () => {
+    const manager = {
+      registry: { getEntity: vi.fn().mockResolvedValue({ url: `/chat/root` }) },
+      forkSubtree: vi.fn(),
+    } as any
+
+    const routes = new ElectricAgentsRoutes(manager)
+    const req = createRequest({
+      bootstrap: { state: { sandbox: [{ key: 123, row: {} }] } },
+    })
+    const res = createResponse()
+
+    await routes.handleRequest(`POST`, `/chat/root/fork`, req, res)
+
+    expect(manager.forkSubtree).not.toHaveBeenCalled()
+    expect(res.writeHead).toHaveBeenCalledWith(400, {
+      'content-type': `application/json`,
+    })
+  })
+
+  it(`rejects bootstrap.state where a collection value is not an array`, async () => {
+    const manager = {
+      registry: { getEntity: vi.fn().mockResolvedValue({ url: `/chat/root` }) },
+      forkSubtree: vi.fn(),
+    } as any
+
+    const routes = new ElectricAgentsRoutes(manager)
+    const req = createRequest({
+      bootstrap: { state: { sandbox: `not-an-array` } },
+    })
+    const res = createResponse()
+
+    await routes.handleRequest(`POST`, `/chat/root/fork`, req, res)
+
+    expect(manager.forkSubtree).not.toHaveBeenCalled()
+    expect(res.writeHead).toHaveBeenCalledWith(400, {
+      'content-type': `application/json`,
+    })
+  })
 })

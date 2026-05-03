@@ -75,6 +75,17 @@ type ForkSubtreeOptions = {
   // { mainOffset?, childOffsets?: Record<entityUrl, string> } and the manager
   // needs to resolve a consistent snapshot across the whole tree.
   forkPoint?: { mainOffset: string }
+  /**
+   * State rows to upsert into the forked root entity before the first wake.
+   * Written to the root's main stream after stream-fork and before reconciliation
+   * events, guaranteeing the handler sees bootstrapped state on its first run.
+   * Keys are collection names (e.g. "sandbox"); event type is resolved as
+   * "state:<collectionName>" (or the collection's registered type if different).
+   * Each row is validated against the entity type's state schema.
+   */
+  bootstrap?: {
+    state?: Record<string, Array<{ key: string; row: unknown }>>
+  }
 }
 
 type ForkEntityPlan = {
@@ -652,6 +663,22 @@ export class ElectricAgentsManager {
           createdStreams.push(forkPath)
         }
 
+        if (opts.bootstrap?.state) {
+          const rootPlan = entityPlans.find(
+            (plan) => plan.source.url === rootUrl
+          )!
+          const bootstrapEvents = await this.buildBootstrapEvents(
+            rootPlan.fork,
+            opts.bootstrap.state
+          )
+          for (const event of bootstrapEvents) {
+            await this.streamClient.append(
+              rootPlan.fork.streams.main,
+              this.encodeChangeEvent(event)
+            )
+          }
+        }
+
         for (const plan of entityPlans) {
           const reconciliation = this.buildForkReconciliation(
             plan,
@@ -1120,6 +1147,74 @@ export class ElectricAgentsManager {
 
       return { source, fork }
     })
+  }
+
+  private async buildBootstrapEvents(
+    forkEntity: ElectricAgentsEntity,
+    state: Record<string, Array<{ key: string; row: unknown }>>
+  ): Promise<Array<Record<string, unknown>>> {
+    const entityType = forkEntity.type
+      ? await this.registry.getEntityType(forkEntity.type)
+      : null
+    const stateSchemas: Record<string, Record<string, unknown>> = {
+      ...(forkEntity.state_schemas ?? {}),
+      ...(entityType?.state_schemas ?? {}),
+    }
+
+    const errors: Array<string> = []
+    const events: Array<Record<string, unknown>> = []
+
+    for (const [collectionName, rows] of Object.entries(state)) {
+      const prefixed = `state:${collectionName}`
+      const eventType =
+        prefixed in stateSchemas
+          ? prefixed
+          : collectionName in stateSchemas
+            ? collectionName
+            : null
+
+      if (!eventType) {
+        errors.push(`unknown state collection "${collectionName}"`)
+        continue
+      }
+
+      const schema = stateSchemas[eventType]
+
+      for (const { key, row } of rows) {
+        if (schema) {
+          const valErr = this.validator.validate(
+            schema as Record<string, unknown>,
+            row
+          )
+          if (valErr) {
+            errors.push(
+              `bootstrap state.${collectionName}[key="${key}"]: ${valErr.message}`
+            )
+            continue
+          }
+        }
+
+        events.push({
+          type: eventType,
+          key,
+          headers: {
+            operation: `upsert`,
+            timestamp: new Date().toISOString(),
+          },
+          value: row,
+        })
+      }
+    }
+
+    if (errors.length > 0) {
+      throw new ElectricAgentsError(
+        ErrCodeInvalidRequest,
+        errors.join(`; `),
+        400
+      )
+    }
+
+    return events
   }
 
   private buildForkReconciliation(

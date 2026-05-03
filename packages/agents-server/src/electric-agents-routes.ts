@@ -345,6 +345,7 @@ export class ElectricAgentsRoutes {
       instance_id?: string
       waitTimeoutMs?: number
       fork_point?: { main_offset?: unknown }
+      bootstrap?: { state?: unknown }
     } = {}
     const bodyBytes = await readBody(req)
     const bodyStr = new TextDecoder().decode(bodyBytes)
@@ -372,12 +373,65 @@ export class ElectricAgentsRoutes {
       return
     }
 
+    const bootstrapState = parsed.bootstrap?.state
+    if (bootstrapState !== undefined) {
+      if (
+        typeof bootstrapState !== `object` ||
+        bootstrapState === null ||
+        Array.isArray(bootstrapState)
+      ) {
+        sendJsonError(
+          res,
+          400,
+          `INVALID_REQUEST`,
+          `bootstrap.state must be an object`
+        )
+        return
+      }
+      for (const [collection, rows] of Object.entries(
+        bootstrapState as Record<string, unknown>
+      )) {
+        if (!Array.isArray(rows)) {
+          sendJsonError(
+            res,
+            400,
+            `INVALID_REQUEST`,
+            `bootstrap.state.${collection} must be an array`
+          )
+          return
+        }
+        for (const row of rows as Array<unknown>) {
+          if (
+            typeof row !== `object` ||
+            row === null ||
+            typeof (row as Record<string, unknown>).key !== `string`
+          ) {
+            sendJsonError(
+              res,
+              400,
+              `INVALID_REQUEST`,
+              `bootstrap.state.${collection} entries must be objects with a string "key" field`
+            )
+            return
+          }
+        }
+      }
+    }
+
     try {
       const result = await this.manager.forkSubtree(entityUrl, {
         rootInstanceId: parsed.instance_id,
         waitTimeoutMs: parsed.waitTimeoutMs,
         forkPoint: parsed.fork_point?.main_offset
           ? { mainOffset: parsed.fork_point.main_offset as string }
+          : undefined,
+        bootstrap: bootstrapState
+          ? {
+              state: bootstrapState as Record<
+                string,
+                Array<{ key: string; row: unknown }>
+              >,
+            }
           : undefined,
       })
       sendJson(res, 201, {
