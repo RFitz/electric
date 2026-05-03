@@ -67,6 +67,14 @@ type ForkSubtreeOptions = {
   rootInstanceId?: string
   waitTimeoutMs?: number
   waitPollMs?: number
+  // TODO: multi-entity offset fork — when forkPoint is provided and the subtree
+  // has more than one entity, each child stream has its own independent offset
+  // space. A coherent rewind would require per-entity offsets and a causal
+  // cutoff that respects spawn ordering. For now, forkPoint is rejected when
+  // sourceTree.length > 1. If this becomes necessary, the shape extends to
+  // { mainOffset?, childOffsets?: Record<entityUrl, string> } and the manager
+  // needs to resolve a consistent snapshot across the whole tree.
+  forkPoint?: { mainOffset: string }
 }
 
 type ForkEntityPlan = {
@@ -575,6 +583,14 @@ export class ElectricAgentsManager {
         )
       }
 
+      if (opts.forkPoint && sourceTree.length > 1) {
+        throw new ElectricAgentsError(
+          ErrCodeInvalidRequest,
+          `forkPoint is not supported for subtrees with child entities`,
+          400
+        )
+      }
+
       const snapshot = await this.readForkStateSnapshot(sourceTree)
       const suffix = randomUUID().slice(0, 8)
       const entityUrlMap = await this.buildForkEntityUrlMap(sourceTree, {
@@ -613,9 +629,13 @@ export class ElectricAgentsManager {
 
       try {
         for (const plan of entityPlans) {
+          const isRoot = plan.source.url === rootUrl
           await this.streamClient.fork(
             plan.fork.streams.main,
-            plan.source.streams.main
+            plan.source.streams.main,
+            isRoot && opts.forkPoint
+              ? { offset: opts.forkPoint.mainOffset }
+              : undefined
           )
           createdStreams.push(plan.fork.streams.main)
           await this.streamClient.fork(

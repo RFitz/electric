@@ -344,6 +344,7 @@ export class ElectricAgentsRoutes {
     let parsed: {
       instance_id?: string
       waitTimeoutMs?: number
+      fork_point?: { main_offset?: unknown }
     } = {}
     const bodyBytes = await readBody(req)
     const bodyStr = new TextDecoder().decode(bodyBytes)
@@ -356,10 +357,28 @@ export class ElectricAgentsRoutes {
       }
     }
 
+    if (
+      parsed.fork_point !== undefined &&
+      (typeof parsed.fork_point !== `object` ||
+        parsed.fork_point === null ||
+        typeof parsed.fork_point.main_offset !== `string`)
+    ) {
+      sendJsonError(
+        res,
+        400,
+        `INVALID_REQUEST`,
+        `fork_point.main_offset must be a string`
+      )
+      return
+    }
+
     try {
       const result = await this.manager.forkSubtree(entityUrl, {
         rootInstanceId: parsed.instance_id,
         waitTimeoutMs: parsed.waitTimeoutMs,
+        forkPoint: parsed.fork_point?.main_offset
+          ? { mainOffset: parsed.fork_point.main_offset as string }
+          : undefined,
       })
       sendJson(res, 201, {
         root: toPublicEntity(result.root),

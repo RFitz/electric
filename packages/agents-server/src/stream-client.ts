@@ -71,7 +71,11 @@ export class StreamClient {
     })
   }
 
-  async fork(path: string, sourcePath: string): Promise<void> {
+  async fork(
+    path: string,
+    sourcePath: string,
+    opts?: { offset?: string }
+  ): Promise<void> {
     return await withSpan(`stream.fork`, async (span) => {
       span.setAttributes({
         [ATTR.STREAM_PATH]: path,
@@ -80,6 +84,9 @@ export class StreamClient {
       const headers: Record<string, string> = {
         'content-type': `application/json`,
         'Stream-Forked-From': sourcePath,
+      }
+      if (opts?.offset) {
+        headers[`Stream-Fork-Offset`] = opts.offset
       }
       injectTraceHeaders(headers)
 

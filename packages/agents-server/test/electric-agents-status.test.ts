@@ -483,4 +483,110 @@ describe(`ElectricAgentsManager.forkSubtree`, () => {
       expect.any(Uint8Array)
     )
   })
+
+  it(`passes forkPoint.mainOffset only to the root entity main stream`, async () => {
+    const root = makeEntity(`/manager/solo`)
+    const entitiesByUrl = new Map<string, any>([[root.url, root]])
+    const forkCalls: Array<{
+      path: string
+      sourcePath: string
+      offset?: string
+    }> = []
+
+    const streamClient = {
+      readJson: vi.fn().mockResolvedValue([]),
+      exists: vi.fn().mockResolvedValue(false),
+      fork: vi.fn(
+        async (
+          path: string,
+          sourcePath: string,
+          opts?: { offset?: string }
+        ) => {
+          forkCalls.push({ path, sourcePath, offset: opts?.offset })
+        }
+      ),
+      append: vi.fn().mockResolvedValue({ offset: `1` }),
+      delete: vi.fn(),
+    }
+
+    const manager = new ElectricAgentsManager({
+      registry: {
+        getEntity: vi.fn(async (url: string) => entitiesByUrl.get(url) ?? null),
+        listEntities: vi.fn().mockResolvedValue({ entities: [], total: 0 }),
+        createEntity: vi.fn(async (entity: any) => {
+          entitiesByUrl.set(entity.url, entity)
+          return 123
+        }),
+        deleteEntity: vi.fn(),
+        replaceEntityManifestSource: vi.fn(),
+      } as any,
+      streamClient: streamClient as any,
+      validator: {} as any,
+      wakeRegistry: {
+        register: vi.fn(),
+        unregisterBySubscriber: vi.fn(),
+        unregisterBySource: vi.fn(),
+        setTimeoutCallback: vi.fn(),
+        setDebounceCallback: vi.fn(),
+      } as any,
+    })
+
+    await manager.forkSubtree(root.url, {
+      rootInstanceId: `solo-copy`,
+      waitTimeoutMs: 0,
+      forkPoint: { mainOffset: `002f_0cf0` },
+    })
+
+    const mainFork = forkCalls.find((c) => c.sourcePath === root.streams.main)
+    const errorFork = forkCalls.find((c) => c.sourcePath === root.streams.error)
+    expect(mainFork?.offset).toBe(`002f_0cf0`)
+    expect(errorFork?.offset).toBeUndefined()
+  })
+
+  it(`rejects forkPoint when the subtree has child entities`, async () => {
+    const root = makeEntity(`/manager/parent`)
+    const child = makeEntity(`/worker/kid`, root.url)
+    const entitiesByUrl = new Map<string, any>([
+      [root.url, root],
+      [child.url, child],
+    ])
+
+    const manager = new ElectricAgentsManager({
+      registry: {
+        getEntity: vi.fn(async (url: string) => entitiesByUrl.get(url) ?? null),
+        listEntities: vi.fn(async ({ parent }: { parent?: string }) => ({
+          entities: parent === root.url ? [child] : [],
+          total: parent === root.url ? 1 : 0,
+        })),
+        createEntity: vi.fn(),
+        deleteEntity: vi.fn(),
+        replaceEntityManifestSource: vi.fn(),
+      } as any,
+      streamClient: {
+        readJson: vi.fn().mockResolvedValue([]),
+        exists: vi.fn().mockResolvedValue(false),
+        fork: vi.fn(),
+        append: vi.fn().mockResolvedValue({ offset: `1` }),
+        delete: vi.fn(),
+      } as any,
+      validator: {} as any,
+      wakeRegistry: {
+        register: vi.fn(),
+        unregisterBySubscriber: vi.fn(),
+        unregisterBySource: vi.fn(),
+        setTimeoutCallback: vi.fn(),
+        setDebounceCallback: vi.fn(),
+      } as any,
+    })
+
+    await expect(
+      manager.forkSubtree(root.url, {
+        waitTimeoutMs: 0,
+        forkPoint: { mainOffset: `002f_0cf0` },
+      })
+    ).rejects.toMatchObject({
+      code: `INVALID_REQUEST`,
+      status: 400,
+    })
+  })
 })
