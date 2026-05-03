@@ -795,11 +795,19 @@ export async function processWebhookWake(
             ? registry.get(childTypeName)
             : getEntityType(childTypeName)
           : undefined
+        const childStream = new DurableStream({
+          url: childStreamUrl,
+          contentType: `application/json`,
+          fetch: fetchImpl,
+        })
         const childDb = createEntityStreamDB(
           childStreamUrl,
           childEntry?.definition.state,
           childEntry?.definition.actions,
-          onEvent ? { onEvent } : undefined
+          {
+            stream: childStream as unknown as EntityStreamHandle,
+            ...(onEvent ? { onEvent } : {}),
+          }
         )
         secondaryDbs.push({
           drainPendingWrites: () => childDb.utils.drainPendingWrites(),
@@ -821,6 +829,7 @@ export async function processWebhookWake(
           streamOptions: {
             url: sourceStreamUrl,
             contentType: `application/json`,
+            fetch: fetchImpl,
           },
           ...(onEvent ? { onEvent } : {}),
           state: normalizeObservationSchema(sourceSchema),
