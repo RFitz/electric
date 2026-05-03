@@ -52,4 +52,79 @@ describe(`StreamClient.fork`, () => {
       sourceEvent,
     ])
   })
+
+  it(`forks at a mid-history offset so only events up to that point are visible`, async () => {
+    const eventA = {
+      type: `msg`,
+      key: `a`,
+      headers: { operation: `insert` },
+      value: { text: `first` },
+    }
+    const eventB = {
+      type: `msg`,
+      key: `b`,
+      headers: { operation: `insert` },
+      value: { text: `second` },
+    }
+    await client.create(`/source-offset`, {
+      contentType: `application/json`,
+      body: `[]`,
+    })
+    const { offset: offsetAfterA } = await client.append(
+      `/source-offset`,
+      JSON.stringify(eventA)
+    )
+    await client.append(`/source-offset`, JSON.stringify(eventB))
+
+    await client.fork(`/fork-at-offset`, `/source-offset`, {
+      offset: offsetAfterA,
+    })
+
+    const contents = await client.readJson(`/fork-at-offset`)
+    expect(contents).toHaveLength(1)
+    expect(contents[0]).toMatchObject(eventA)
+  })
+
+  it(`fork at offset accepts new appends after the fork point`, async () => {
+    await client.create(`/source-append-after`, {
+      contentType: `application/json`,
+      body: `[]`,
+    })
+    const { offset: midOffset } = await client.append(
+      `/source-append-after`,
+      JSON.stringify({
+        type: `msg`,
+        key: `pre`,
+        headers: { operation: `insert` },
+        value: {},
+      })
+    )
+    await client.append(
+      `/source-append-after`,
+      JSON.stringify({
+        type: `msg`,
+        key: `post`,
+        headers: { operation: `insert` },
+        value: {},
+      })
+    )
+
+    await client.fork(`/fork-append-after`, `/source-append-after`, {
+      offset: midOffset,
+    })
+
+    const newEvent = {
+      type: `msg`,
+      key: `new`,
+      headers: { operation: `insert` },
+      value: { text: `new` },
+    }
+    await expect(
+      client.append(`/fork-append-after`, JSON.stringify(newEvent))
+    ).resolves.toEqual({ offset: expect.any(String) })
+
+    const contents = await client.readJson(`/fork-append-after`)
+    expect(contents).toHaveLength(2)
+    expect(contents[1]).toMatchObject(newEvent)
+  })
 })

@@ -273,6 +273,7 @@ describe(`ElectricAgentsRoutes fork endpoint`, () => {
     expect(manager.forkSubtree).toHaveBeenCalledWith(`/chat/root`, {
       rootInstanceId: undefined,
       waitTimeoutMs: 5000,
+      forkPoint: undefined,
     })
     expect(res.writeHead).toHaveBeenCalledWith(201, {
       'content-type': `application/json`,
@@ -287,5 +288,56 @@ describe(`ElectricAgentsRoutes fork endpoint`, () => {
     })
     expect(payload.root).not.toHaveProperty(`write_token`)
     expect(payload.root).not.toHaveProperty(`subscription_id`)
+  })
+
+  it(`forwards fork_point.main_offset to forkSubtree`, async () => {
+    const forkedRoot = {
+      url: `/chat/root-copy`,
+      type: `chat`,
+      status: `idle`,
+      streams: { main: `/chat/root-copy/main`, error: `/chat/root-copy/error` },
+      subscription_id: `chat-handler`,
+      write_token: `secret-token`,
+      tags: {},
+      spawn_args: {},
+      created_at: 1,
+      updated_at: 1,
+    }
+    const manager = {
+      registry: { getEntity: vi.fn().mockResolvedValue({ url: `/chat/root` }) },
+      forkSubtree: vi
+        .fn()
+        .mockResolvedValue({ root: forkedRoot, entities: [forkedRoot] }),
+    } as any
+
+    const routes = new ElectricAgentsRoutes(manager)
+    const req = createRequest({ fork_point: { main_offset: `002f_0cf0` } })
+    const res = createResponse()
+
+    await routes.handleRequest(`POST`, `/chat/root/fork`, req, res)
+
+    expect(manager.forkSubtree).toHaveBeenCalledWith(`/chat/root`, {
+      rootInstanceId: undefined,
+      waitTimeoutMs: undefined,
+      forkPoint: { mainOffset: `002f_0cf0` },
+    })
+  })
+
+  it(`rejects fork_point without main_offset string`, async () => {
+    const manager = {
+      registry: { getEntity: vi.fn().mockResolvedValue({ url: `/chat/root` }) },
+      forkSubtree: vi.fn(),
+    } as any
+
+    const routes = new ElectricAgentsRoutes(manager)
+    const req = createRequest({ fork_point: { main_offset: 12345 } })
+    const res = createResponse()
+
+    await routes.handleRequest(`POST`, `/chat/root/fork`, req, res)
+
+    expect(manager.forkSubtree).not.toHaveBeenCalled()
+    expect(res.writeHead).toHaveBeenCalledWith(400, {
+      'content-type': `application/json`,
+    })
   })
 })
