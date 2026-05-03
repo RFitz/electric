@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ElectricAgentsManager } from '../src/electric-agents-manager'
 import { assertEntityStatus } from '../src/electric-agents-types'
+import { SchemaValidator } from '../src/electric-agents-schema-validator'
 
 describe(`assertEntityStatus`, () => {
   it(`returns valid statuses unchanged`, () => {
@@ -588,5 +589,193 @@ describe(`ElectricAgentsManager.forkSubtree`, () => {
       code: `INVALID_REQUEST`,
       status: 400,
     })
+  })
+})
+
+describe(`ElectricAgentsManager.forkSubtree bootstrap`, () => {
+  function makeRoot(stateSchemas?: Record<string, unknown>) {
+    return {
+      url: `/coder/main`,
+      type: `daytona-coder`,
+      status: `idle`,
+      streams: { main: `/coder/main/main`, error: `/coder/main/error` },
+      subscription_id: `coder-handler`,
+      write_token: `tok`,
+      tags: {},
+      spawn_args: {},
+      state_schemas: stateSchemas ?? null,
+      created_at: Date.now(),
+      updated_at: Date.now(),
+    } as const
+  }
+
+  function makeManager(
+    root: ReturnType<typeof makeRoot>,
+    entityTypeStateSchemas?: Record<string, unknown>
+  ) {
+    const entitiesByUrl = new Map<string, any>([[root.url, root]])
+    const appendedEvents: Array<Record<string, unknown>> = []
+
+    const streamClient = {
+      readJson: vi.fn().mockResolvedValue([]),
+      exists: vi.fn().mockResolvedValue(false),
+      fork: vi.fn().mockResolvedValue(undefined),
+      append: vi.fn(async (_path: string, data: Uint8Array | string) => {
+        const text =
+          typeof data === `string` ? data : new TextDecoder().decode(data)
+        appendedEvents.push(JSON.parse(text))
+        return { offset: `1` }
+      }),
+      delete: vi.fn(),
+    }
+
+    const manager = new ElectricAgentsManager({
+      registry: {
+        getEntity: vi.fn(async (url: string) => entitiesByUrl.get(url) ?? null),
+        listEntities: vi.fn().mockResolvedValue({ entities: [], total: 0 }),
+        createEntity: vi.fn(async (entity: any) => {
+          entitiesByUrl.set(entity.url, entity)
+          return 123
+        }),
+        deleteEntity: vi.fn(),
+        replaceEntityManifestSource: vi.fn(),
+        getEntityType: vi
+          .fn()
+          .mockResolvedValue(
+            entityTypeStateSchemas
+              ? { name: `daytona-coder`, state_schemas: entityTypeStateSchemas }
+              : null
+          ),
+      } as any,
+      streamClient: streamClient as any,
+      validator: new SchemaValidator(),
+      wakeRegistry: {
+        register: vi.fn(),
+        unregisterBySubscriber: vi.fn(),
+        unregisterBySource: vi.fn(),
+        setTimeoutCallback: vi.fn(),
+        setDebounceCallback: vi.fn(),
+      } as any,
+    })
+
+    return { manager, appendedEvents }
+  }
+
+  it(`appends bootstrap upsert events before reconciliation events`, async () => {
+    const root = makeRoot()
+    const { manager, appendedEvents } = await makeManager(root, {
+      'state:sandbox': {
+        type: `object`,
+        properties: { slot: { type: `string` }, daytonaId: { type: `string` } },
+        required: [`slot`],
+      },
+    })
+
+    await manager.forkSubtree(root.url, {
+      waitTimeoutMs: 0,
+      bootstrap: {
+        state: {
+          sandbox: [
+            { key: `self`, row: { slot: `self`, daytonaId: `ws-abc123` } },
+          ],
+        },
+      },
+    })
+
+    const bootstrapIdx = appendedEvents.findIndex(
+      (e) => e.type === `state:sandbox`
+    )
+    const reconciliationIdx = appendedEvents.findIndex(
+      (e) => e.type === `entity_created`
+    )
+    expect(bootstrapIdx).toBeGreaterThanOrEqual(0)
+    expect(reconciliationIdx).toBeGreaterThanOrEqual(0)
+    expect(bootstrapIdx).toBeLessThan(reconciliationIdx)
+
+    expect(appendedEvents[bootstrapIdx]).toMatchObject({
+      type: `state:sandbox`,
+      key: `self`,
+      headers: { operation: `upsert` },
+      value: { slot: `self`, daytonaId: `ws-abc123` },
+    })
+  })
+
+  it(`rejects bootstrap rows that violate the schema`, async () => {
+    const root = makeRoot()
+    const { manager } = await makeManager(root, {
+      'state:sandbox': {
+        type: `object`,
+        properties: { slot: { type: `string` }, daytonaId: { type: `string` } },
+        required: [`slot`, `daytonaId`],
+      },
+    })
+
+    await expect(
+      manager.forkSubtree(root.url, {
+        waitTimeoutMs: 0,
+        bootstrap: {
+          state: {
+            sandbox: [{ key: `self`, row: { slot: `self` } }], // missing required daytonaId
+          },
+        },
+      })
+    ).rejects.toMatchObject({ code: `INVALID_REQUEST`, status: 400 })
+  })
+
+  it(`rejects bootstrap rows for an unknown collection`, async () => {
+    const root = makeRoot()
+    const { manager } = await makeManager(root, {
+      'state:sandbox': { type: `object` },
+    })
+
+    await expect(
+      manager.forkSubtree(root.url, {
+        waitTimeoutMs: 0,
+        bootstrap: {
+          state: {
+            nonexistent: [{ key: `k`, row: {} }],
+          },
+        },
+      })
+    ).rejects.toMatchObject({ code: `INVALID_REQUEST`, status: 400 })
+  })
+
+  it(`no-op when bootstrap is omitted`, async () => {
+    const root = makeRoot()
+    const { manager, appendedEvents } = await makeManager(root)
+
+    await manager.forkSubtree(root.url, { waitTimeoutMs: 0 })
+
+    const bootstrapEvents = appendedEvents.filter(
+      (e) => typeof e.type === `string` && e.type.startsWith(`state:`)
+    )
+    expect(bootstrapEvents).toHaveLength(0)
+  })
+
+  it(`composes with forkPoint — bootstrap is applied after the offset rewind`, async () => {
+    const root = makeRoot()
+    const forkCalls: Array<{ path: string; opts?: { offset?: string } }> = []
+    const { manager, appendedEvents } = await makeManager(root, {
+      'state:sandbox': { type: `object` },
+    })
+
+    // Override the fork mock to capture calls with offset
+    ;(manager as any).streamClient.fork = vi.fn(
+      async (path: string, _sourcePath: string, opts?: { offset?: string }) => {
+        forkCalls.push({ path, opts })
+      }
+    )
+
+    await manager.forkSubtree(root.url, {
+      waitTimeoutMs: 0,
+      forkPoint: { mainOffset: `001a_0010` },
+      bootstrap: {
+        state: { sandbox: [{ key: `self`, row: { slot: `self` } }] },
+      },
+    })
+
+    const mainFork = forkCalls.find((c) => c.path.endsWith(`/main`))
+    expect(mainFork?.opts?.offset).toBe(`001a_0010`)
+    expect(appendedEvents.some((e) => e.type === `state:sandbox`)).toBe(true)
   })
 })
