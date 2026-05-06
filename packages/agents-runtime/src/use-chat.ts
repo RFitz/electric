@@ -18,6 +18,7 @@ export interface EntityTimelineEntry {
   key: string
   section: EntityTimelineSection
   responseTimestamp: number | null
+  mainOffset: string | undefined
 }
 
 function payloadToText(payload: unknown): string {
@@ -328,7 +329,11 @@ export function buildSections(
 
 export function buildTimelineEntries(
   runs: Array<IncludesRun>,
-  inbox: Array<IncludesInboxMessage>
+  inbox: Array<IncludesInboxMessage>,
+  offsets?: {
+    inbox?: Map<string | number, string>
+    runs?: Map<string | number, string>
+  }
 ): Array<EntityTimelineEntry> {
   type TimelineItem =
     | { kind: `inbox`; data: IncludesInboxMessage }
@@ -352,6 +357,7 @@ export function buildTimelineEntries(
         key: `inbox:${item.data.key}`,
         section,
         responseTimestamp: null,
+        mainOffset: offsets?.inbox?.get(item.data.key),
       })
       userMessageCount++
     } else {
@@ -359,6 +365,7 @@ export function buildTimelineEntries(
         key: `run:${item.data.key}`,
         section: buildAgentSection(item.data),
         responseTimestamp: lastUserTimestamp,
+        mainOffset: offsets?.runs?.get(item.data.key),
       })
     }
   }
