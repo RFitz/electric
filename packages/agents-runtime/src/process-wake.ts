@@ -329,6 +329,8 @@ export async function processWake(
     idleTimeout = DEFAULT_IDLE_TIMEOUT,
     heartbeatInterval = DEFAULT_HEARTBEAT_INTERVAL,
   } = config
+  const fetchImpl: typeof globalThis.fetch =
+    config.fetchClient ?? globalThis.fetch
   const { callback, claimToken, epoch, wakeId } = notification
   const entityUrl = notification.entity?.url ?? notification.streamPath
   const typeName = notification.entity?.type
@@ -376,6 +378,7 @@ export async function processWake(
     headers: serverHeaders,
     writeTokenHeader: config.claimTokenHeader,
     principalKey: notification.principal?.key ?? undefined,
+    fetch: fetchImpl,
     track: <T>(promise: Promise<T>) => {
       const httpT0 = performance.now()
       const tracked = io.track(promise)
@@ -417,6 +420,7 @@ export async function processWake(
     url: streamUrl,
     headers: serverHeaders,
     contentType: `application/json`,
+    fetch: fetchImpl,
   })
 
   // Create producer BEFORE the StreamDB so state actions can write through it.
@@ -432,7 +436,7 @@ export async function processWake(
           writeToken
         )
       }
-      return globalThis.fetch(input, { ...init, headers })
+      return fetchImpl(input, { ...init, headers })
     },
     onError: (error) => {
       failBackgroundWake(error, `WRITE_FAILED`)
@@ -1042,7 +1046,7 @@ export async function processWake(
       claimToken
     )
       .then((headers) =>
-        fetch(callback, {
+        fetchImpl(callback, {
           method: `POST`,
           headers,
           body: JSON.stringify({ epoch, wakeId }),
@@ -1101,7 +1105,7 @@ export async function processWake(
     heartbeat = setInterval(() => {
       createClaimCallbackHeaders(claimHeaderConfig, activeClaimToken)
         .then((headers) =>
-          fetch(callback, {
+          fetchImpl(callback, {
             method: `POST`,
             headers,
             body: JSON.stringify({ epoch }),
@@ -1237,7 +1241,7 @@ export async function processWake(
           childEntry?.definition.actions,
           {
             ...(onEvent ? { onEvent } : {}),
-            streamOptions: { headers: serverHeaders },
+            streamOptions: { headers: serverHeaders, fetch: fetchImpl },
           }
         )
         secondaryDbs.push({
@@ -1261,6 +1265,7 @@ export async function processWake(
             url: sourceStreamUrl,
             contentType: `application/json`,
             headers: serverHeaders,
+            fetch: fetchImpl,
           },
           ...(onEvent ? { onEvent } : {}),
           state: normalizeObservationSchema(sourceSchema),
@@ -1302,6 +1307,7 @@ export async function processWake(
           url: ssStreamUrl,
           headers: serverHeaders,
           contentType: `application/json`,
+          fetch: fetchImpl,
         })
         const sharedProducer = new IdempotentProducer(
           sharedStream,
@@ -1309,6 +1315,17 @@ export async function processWake(
           {
             epoch,
             autoClaim: true,
+            fetch: (input, init) => {
+              const headers = new Headers(init?.headers)
+              if (writeToken) {
+                applyClaimTokenHeader(
+                  headers,
+                  config.claimTokenHeader ?? `authorization`,
+                  writeToken
+                )
+              }
+              return fetchImpl(input, { ...init, headers })
+            },
             onError: (error) => {
               failBackgroundWake(error, `WRITE_FAILED`)
             },
@@ -2156,7 +2173,8 @@ export async function processWake(
             claimHeaderConfig,
             epoch,
             streamPath,
-            doneOffset === `-1` ? null : doneOffset
+            doneOffset === `-1` ? null : doneOffset,
+            fetchImpl
           )
         } catch (err) {
           cleanupErrors.push(toError(err))
@@ -2199,9 +2217,10 @@ async function sendDone(
   claimHeaderConfig: ClaimHeaderConfig,
   epoch: number,
   streamPath: string,
-  offset: string | null
+  offset: string | null,
+  fetchImpl: typeof globalThis.fetch
 ): Promise<void> {
-  const response = await fetch(callback, {
+  const response = await fetchImpl(callback, {
     method: `POST`,
     headers: await createClaimCallbackHeaders(claimHeaderConfig, token),
     body: JSON.stringify({

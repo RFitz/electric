@@ -682,6 +682,15 @@ export interface ProcessWakeConfig {
   idleTimeout?: number
   /** Heartbeat interval in ms (default: 10_000) */
   heartbeatInterval?: number
+  /**
+   * Optional transport override for all outbound HTTP calls made by the
+   * runtime (entity-type registration, subscription registration, server
+   * client, stream writes, and the wake-done callback). Defaults to
+   * globalThis.fetch. Use this to swap the transport — e.g. route through a
+   * Cloudflare Workers Service binding, add custom retries, or use mTLS. To
+   * add headers to outbound calls, prefer `claimHeaders`.
+   */
+  fetchClient?: typeof globalThis.fetch
 }
 
 export type WakePhase = `setup` | `active` | `closing` | `closed`

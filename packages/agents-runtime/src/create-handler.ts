@@ -116,6 +116,15 @@ export interface RuntimeRouterConfig {
    * Used as the key for /api/runtimes de-duplication (last-write-wins).
    */
   name?: string
+  /**
+   * Optional transport override for all outbound HTTP calls made by the
+   * runtime (entity-type registration, subscription registration, server
+   * client, stream writes, and the wake-done callback). Defaults to
+   * globalThis.fetch. Use this to swap the transport — e.g. route through a
+   * Cloudflare Workers Service binding, add custom retries, or use mTLS. To
+   * add headers to outbound calls, prefer `serverHeaders`.
+   */
+  fetchClient?: typeof globalThis.fetch
 }
 
 export interface RuntimeRouter {
@@ -202,6 +211,8 @@ export function createRuntimeRouter(
     serverHeaders,
     webhookSignature,
   } = normalized
+  const fetchImpl: typeof globalThis.fetch =
+    config.fetchClient ?? globalThis.fetch
 
   const wakeConfig: ProcessWakeConfig = {
     baseUrl,
@@ -209,6 +220,7 @@ export function createRuntimeRouter(
     createElectricTools,
     idleTimeout,
     heartbeatInterval,
+    fetchClient: fetchImpl,
   }
   const getRegisteredType = (name: string) =>
     registry ? registry.get(name) : getEntityType(name)
@@ -501,7 +513,7 @@ export function createRuntimeRouter(
       }
       body.runtime_name = runtimeName ?? `default`
 
-      const typeRes = await fetch(
+      const typeRes = await fetchImpl(
         appendPathToUrl(baseUrl, `/_electric/entity-types`),
         {
           method: `POST`,

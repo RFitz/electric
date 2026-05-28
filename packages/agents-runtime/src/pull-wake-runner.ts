@@ -30,6 +30,7 @@ export interface PullWakeRunnerConfig {
   leaseMs?: number
   heartbeatPath?: string
   claimPath?: string
+  fetchClient?: typeof globalThis.fetch
   onError?: (error: Error) => void
   streamFactory?: (opts: {
     url: string
@@ -101,6 +102,8 @@ const HEARTBEAT_FAILURE_STREAM_RESET_THRESHOLD = 2
 export function createPullWakeRunner(
   config: PullWakeRunnerConfig
 ): PullWakeRunner {
+  const fetchImpl: typeof globalThis.fetch =
+    config.fetchClient ?? globalThis.fetch
   let state: PullWakeRunnerState = `stopped`
   let controller: AbortController | null = null
   let loop: Promise<void> | null = null
@@ -259,7 +262,7 @@ export function createPullWakeRunner(
     try {
       const headers = new Headers(await resolveHeaders())
       headers.set(`content-type`, `application/json`)
-      const res = await fetch(heartbeatUrl, {
+      const res = await fetchImpl(heartbeatUrl, {
         method: `POST`,
         headers,
         body: JSON.stringify({
@@ -323,6 +326,7 @@ export function createPullWakeRunner(
         offset: opts.offset,
         signal: opts.signal,
         contentType: `application/json`,
+        fetch: fetchImpl,
       } as any)
       return (await stream.stream<PullWakeEvent>({
         live: true,
@@ -360,7 +364,7 @@ export function createPullWakeRunner(
     try {
       const headers = new Headers(await resolveHeaders())
       headers.set(`content-type`, `application/json`)
-      const response = await fetch(claimUrl, {
+      const response = await fetchImpl(claimUrl, {
         method: `POST`,
         headers,
         signal,
